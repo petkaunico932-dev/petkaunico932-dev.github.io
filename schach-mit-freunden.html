@@ -149,6 +149,11 @@
 
       .controls { display: flex; gap: 0.5rem; padding: 0.6rem 0 0.25rem; }
       .controls .btn { flex: 1; }
+      textarea.movelist { font-size: 0.9rem; line-height: 1.45; }
+      .history-entry { padding: 0.75rem 0 0.25rem; border-top: 1px solid var(--border); margin-top: 0.75rem; }
+      .history-entry:first-of-type { border-top: 0; margin-top: 0.25rem; padding-top: 0.25rem; }
+      .history-entry textarea { margin: 0.5rem 0; }
+
       .leave { text-align: center; padding: 0.5rem 0 1rem; }
       .linklike {
         background: none; border: 0; color: var(--dim); text-decoration: underline;
@@ -186,8 +191,10 @@
           <p class="sub">
             Erstelle eine Partie und schick den Code einmal an deinen Freund — oder tritt mit
             seinem Code bei. Danach seid ihr live verbunden: Jeder Zug kommt automatisch auf
-            dem anderen Handy an, ganz ohne Code-Schicken. Der Code bleibt als Backup im Spiel,
-            damit ihr jederzeit wieder einsteigen könnt.
+            dem anderen Handy an, ganz ohne Code-Schicken. Nach der Partie startet die
+            Revanche mit getauschten Farben direkt über dieselbe Verbindung, und fertige
+            Partien bleiben mit kopierbarer Zugliste erhalten. Der Code bleibt als Backup
+            im Spiel, damit ihr jederzeit wieder einsteigen könnt.
           </p>
         </header>
 
@@ -232,6 +239,12 @@
           <p class="hint">Seite neu geöffnet? Füg einfach den letzten Code ein und wähl deine Farbe — die Partie geht genau da weiter, wo ihr aufgehört habt.</p>
           <p class="alert" id="lobbyError" role="alert" hidden></p>
         </section>
+
+        <section id="lobbyHistory" aria-label="Frühere Partien" style="margin-top:1.5rem" hidden>
+          <h2 class="font-display">Frühere Partien</h2>
+          <p class="sub">Deine fertigen Partien bleiben hier erhalten — die Zugliste kannst du jederzeit als Text kopieren.</p>
+          <div id="lobbyHistoryList"></div>
+        </section>
       </div>
 
       <!-- Laufende Partie -->
@@ -240,6 +253,13 @@
           <p class="status-line font-display" id="statusLine" role="status" aria-live="polite"></p>
           <p class="sub" id="statusSub"></p>
         </header>
+
+        <section class="card" id="rematchPanel" aria-label="Revanche" style="margin-top:0.75rem" hidden>
+          <h3 class="font-display">Partie vorbei — Revanche?</h3>
+          <p class="sub" id="rematchText"></p>
+          <button type="button" id="rematchBtn" class="btn btn-accent btn-block" style="margin-top:0.6rem">Revanche starten — Farben tauschen</button>
+          <p class="hint" id="rematchHint"></p>
+        </section>
 
         <section class="card" id="livePanel" aria-label="Live-Verbindung" style="margin-top:0.75rem">
           <h3 class="font-display" style="margin:0 0 0.25rem"><span class="live-dot" id="liveDot" aria-hidden="true"></span>Live-Verbindung</h3>
@@ -268,6 +288,20 @@
           <button type="button" id="resetYes" class="btn btn-danger" hidden>Wirklich neu?</button>
           <button type="button" id="resetNo" class="btn" hidden>Abbrechen</button>
         </div>
+
+        <section class="card" id="moveListPanel" aria-label="Zugliste">
+          <h3 class="font-display" id="moveListTitle">Zugliste</h3>
+          <p class="sub" id="moveListSub"></p>
+          <textarea id="moveListText" class="movelist" rows="4" readonly aria-label="Zugliste der aktuellen Partie"></textarea>
+          <button type="button" id="copyMoveListBtn" class="btn btn-block">Zugliste kopieren</button>
+          <p class="ok" id="copyMoveListDone" hidden>✓ Zugliste kopiert.</p>
+        </section>
+
+        <section class="card" id="archivePanel" aria-label="Frühere Partien" hidden>
+          <h3 class="font-display">Frühere Partien</h3>
+          <p class="sub">Fertige Partien gegen denselben Gegner — sie bleiben hier erhalten, und jede Zugliste lässt sich als Text kopieren.</p>
+          <div id="archiveList"></div>
+        </section>
 
         <section class="card" id="recvPanel" aria-label="Neuen Code einfügen">
           <h3 class="font-display">Neuen Code einfügen</h3>
@@ -543,11 +577,40 @@
         return { kind: inCheck ? "check" : "ongoing", drawReason: "" };
       }
 
+      /* Zug in deutscher Notation (S = Springer, L = Läufer, T = Turm, D = Dame). */
+      var SAN_LETTER = { k: "K", q: "D", r: "T", b: "L", n: "S", p: "" };
+      var SAN_PROMO = { Q: "D", R: "T", B: "L", N: "S" };
+      function sanFor(state, mv, legal) {
+        if (mv.castle) return (mv.to === 6 || mv.to === 62) ? "O-O" : "O-O-O";
+        var piece = state.board[mv.from];
+        var type = piece.toLowerCase();
+        var capture = !!state.board[mv.to] || mv.ep;
+        var dest = FILES[mv.to % 8] + ((mv.to >> 3) + 1);
+        if (type === "p") {
+          var s = (capture ? FILES[mv.from % 8] + "x" : "") + dest;
+          if (mv.promo) s += "=" + SAN_PROMO[mv.promo];
+          return s;
+        }
+        var others = legal.filter(function (m) {
+          return m.to === mv.to && m.from !== mv.from &&
+            state.board[m.from] && state.board[m.from].toLowerCase() === type;
+        });
+        var dis = "";
+        if (others.length) {
+          var sameFile = others.some(function (m) { return m.from % 8 === mv.from % 8; });
+          var sameRank = others.some(function (m) { return (m.from >> 3) === (mv.from >> 3); });
+          if (!sameFile) dis = FILES[mv.from % 8];
+          else if (!sameRank) dis = String((mv.from >> 3) + 1);
+          else dis = FILES[mv.from % 8] + ((mv.from >> 3) + 1);
+        }
+        return SAN_LETTER[type] + dis + (capture ? "x" : "") + dest;
+      }
+
       /* Spielstand aus den Zügen wieder aufbauen (prüft jeden Zug). */
       function derive(g) {
         var st = initialState();
         var keys = [posKey(st)];
-        var capW = [], capB = [], lastMove = null;
+        var capW = [], capB = [], lastMove = null, sans = [];
         for (var i = 0; i < g.moves.length; i++) {
           var m = g.moves[i];
           var legal = legalMoves(st, st.turn);
@@ -556,15 +619,22 @@
             if (legal[j].from === m.from && legal[j].to === m.to && (legal[j].promo || "") === (m.promo || "")) { mv = legal[j]; break; }
           }
           if (!mv) throw new Error("illegal");
+          var san = sanFor(st, mv, legal);
           var target = st.board[mv.to];
           if (mv.ep) (st.turn === "w" ? capW : capB).push("p");
           else if (target) (st.turn === "w" ? capW : capB).push(target.toLowerCase());
           st = applyState(st, mv);
+          var oppKing = st.board.indexOf(st.turn === "w" ? "K" : "k");
+          if (oppKing >= 0 && isAttacked(st.board, oppKing, st.turn !== "w")) {
+            san += legalMoves(st, st.turn).length === 0 ? "#" : "+";
+          }
+          sans.push(san);
           keys.push(posKey(st));
           lastMove = { from: mv.from, to: mv.to };
         }
         return {
           state: st,
+          sans: sans,
           status: computeStatus(st, keys),
           capturedByWhite: capW,
           capturedByBlack: capB,
@@ -577,11 +647,63 @@
       /* ================= Partie-Code (kein Server) =================
          Der komplette Spielstand steckt im Code: Version, Ersteller-Farbe,
          Ergebnis, Partie-ID, beide Namen und alle Züge (bitgepackt).
-         Format: SC1-<base64url> */
+         Format: SC1-<base64url>
+         Sobald es frühere (fertige) Partien aus Revanchen gibt, wird daraus
+         SC2-<base64url>: gleicher Aufbau plus Archiv der früheren Partien
+         am Ende, damit sie mit dem Code und live erhalten bleiben.
+         Alte SC1-Codes bleiben unverändert gültig. */
 
       var PROMO_TO_NUM = { "": 0, Q: 1, R: 2, B: 3, N: 4 };
       var NUM_TO_PROMO = ["", "Q", "R", "B", "N"];
       var REASON_TO_NUM = { "": 0, mate: 1, stalemate: 3, material: 4, repetition: 5, fifty: 6 };
+      var NUM_TO_REASON = { 0: "", 1: "mate", 3: "stalemate", 4: "material", 5: "repetition", 6: "fifty" };
+      var RESULT_LABEL = { 0: "", 1: "1:0", 2: "0:1", 3: "½:½" };
+      var REASON_LABEL = {
+        "": "", mate: "Schachmatt", stalemate: "Patt",
+        material: "zu wenig Material für ein Matt",
+        repetition: "Stellungswiederholung", fifty: "50-Züge-Regel"
+      };
+
+      function resultNums(sess) {
+        if (sess && sess.status.kind === "checkmate") {
+          return { result: sess.state.turn === "w" ? 2 : 1, reason: REASON_TO_NUM.mate };
+        }
+        if (sess && sess.status.kind === "draw") {
+          return { result: 3, reason: REASON_TO_NUM[sess.status.drawReason] || 0 };
+        }
+        return { result: 0, reason: 0 };
+      }
+
+      /* Fertige Partie als Archiv-Eintrag sichern (für Revanche / neues Spiel). */
+      function snapshotGame(g, sess) {
+        var r = resultNums(sess);
+        return {
+          creatorColor: g.creatorColor,
+          result: r.result,
+          reason: r.reason,
+          moves: g.moves.map(function (m) { return { from: m.from, to: m.to, promo: m.promo || "" }; })
+        };
+      }
+
+      /* Kopierbare Zugliste als Text, z. B. für WhatsApp. */
+      function moveListText(whiteName, blackName, sans, resultNum, reasonNum, finished) {
+        var head = whiteName + " (Weiß) gegen " + blackName + " (Schwarz)";
+        if (finished && RESULT_LABEL[resultNum]) {
+          head += " — " + RESULT_LABEL[resultNum];
+          var why = REASON_LABEL[NUM_TO_REASON[reasonNum] || ""];
+          if (why) head += " (" + why + ")";
+        } else if (!finished) {
+          head += " — läuft noch";
+        }
+        if (!sans.length) return head + "\nNoch keine Züge gespielt.";
+        var parts = [];
+        for (var i = 0; i < sans.length; i += 2) {
+          parts.push((i / 2 + 1) + ". " + sans[i] + (sans[i + 1] ? " " + sans[i + 1] : ""));
+        }
+        var body = parts.join(" ");
+        if (finished && RESULT_LABEL[resultNum]) body += " " + RESULT_LABEL[resultNum];
+        return head + "\n" + body;
+      }
 
       function b64urlEncode(bytes) {
         var s = "";
@@ -603,48 +725,56 @@
       }
 
       function encodeGame(g, sess) {
-        var result = 0, reason = 0;
-        if (sess && sess.status.kind === "checkmate") {
-          result = sess.state.turn === "w" ? 2 : 1;
-          reason = REASON_TO_NUM.mate;
-        } else if (sess && sess.status.kind === "draw") {
-          result = 3;
-          reason = REASON_TO_NUM[sess.status.drawReason] || 0;
-        }
-        var flags = (g.creatorColor === "b" ? 1 : 0) | ((result & 3) << 1) | ((reason & 7) << 3);
+        var r = resultNums(sess);
+        var archive = g.archive || [];
+        var version = archive.length ? 2 : 1;
+        var flags = (g.creatorColor === "b" ? 1 : 0) | ((r.result & 3) << 1) | ((r.reason & 7) << 3);
         var cn = nameBytes(g.creatorName), jn = nameBytes(g.joinerName);
-        var bytes = [1, flags, g.id[0], g.id[1], g.id[2], cn.length].concat(cn, [jn.length], jn,
+        var bytes = [version, flags, g.id[0], g.id[1], g.id[2], cn.length].concat(cn, [jn.length], jn,
           [(g.moves.length >> 8) & 255, g.moves.length & 255]);
-        var acc = 0, nbits = 0;
-        function push(val, bits) {
-          acc = (acc << bits) | val;
-          nbits += bits;
-          while (nbits >= 8) { nbits -= 8; bytes.push((acc >> nbits) & 255); }
-          acc &= (1 << nbits) - 1;
+        function packMoves(moves) {
+          var acc = 0, nbits = 0;
+          function push(val, bits) {
+            acc = (acc << bits) | val;
+            nbits += bits;
+            while (nbits >= 8) { nbits -= 8; bytes.push((acc >> nbits) & 255); }
+            acc &= (1 << nbits) - 1;
+          }
+          for (var i = 0; i < moves.length; i++) {
+            push(moves[i].from, 6);
+            push(moves[i].to, 6);
+            push(PROMO_TO_NUM[moves[i].promo || ""], 3);
+          }
+          if (nbits > 0) bytes.push((acc << (8 - nbits)) & 255);
         }
-        for (var i = 0; i < g.moves.length; i++) {
-          push(g.moves[i].from, 6);
-          push(g.moves[i].to, 6);
-          push(PROMO_TO_NUM[g.moves[i].promo || ""], 3);
+        packMoves(g.moves);
+        if (version === 2) {
+          bytes.push(Math.min(archive.length, 255));
+          archive.slice(0, 255).forEach(function (entry) {
+            var meta = (entry.creatorColor === "b" ? 1 : 0) |
+              ((entry.result & 3) << 1) | ((entry.reason & 7) << 3);
+            bytes.push(meta, (entry.moves.length >> 8) & 255, entry.moves.length & 255);
+            packMoves(entry.moves);
+          });
         }
-        if (nbits > 0) bytes.push((acc << (8 - nbits)) & 255);
-        return "SC1-" + b64urlEncode(bytes);
+        return (version === 2 ? "SC2-" : "SC1-") + b64urlEncode(bytes);
       }
 
       function decodeGame(str) {
         var s = String(str || "").replace(/\s+/g, "");
-        var hashMatch = s.match(/c=(SC1-[A-Za-z0-9\-_]+)/);
+        var hashMatch = s.match(/c=(SC[12]-[A-Za-z0-9\-_]+)/);
         if (hashMatch) s = hashMatch[1];
-        if (s.indexOf("SC1-") === 0) s = s.slice(4);
+        if (s.indexOf("SC1-") === 0 || s.indexOf("SC2-") === 0) s = s.slice(4);
         if (!/^[A-Za-z0-9\-_]+$/.test(s)) throw new Error("format");
         var bytes = b64urlDecode(s);
         var i = 0;
-        if (bytes.length < 10 || bytes[i++] !== 1) throw new Error("version");
+        var version = bytes[i++];
+        if (bytes.length < 10 || (version !== 1 && version !== 2)) throw new Error("version");
         var flags = bytes[i++];
         var g = {
           creatorColor: (flags & 1) ? "b" : "w",
           id: [bytes[i], bytes[i + 1], bytes[i + 2]],
-          creatorName: "", joinerName: "", moves: []
+          creatorName: "", joinerName: "", moves: [], archive: []
         };
         i += 3;
         var dec = new TextDecoder();
@@ -667,13 +797,53 @@
           }
           return v;
         }
-        for (var m = 0; m < count; m++) {
-          var from = read(6), to = read(6), pr = read(3);
-          if (pr > 4) throw new Error("promo");
-          g.moves.push({ from: from, to: to, promo: NUM_TO_PROMO[pr] });
+        function readMoves(n) {
+          var out = [];
+          for (var m = 0; m < n; m++) {
+            var from = read(6), to = read(6), pr = read(3);
+            if (pr > 4) throw new Error("promo");
+            out.push({ from: from, to: to, promo: NUM_TO_PROMO[pr] });
+          }
+          return out;
+        }
+        g.moves = readMoves(count);
+        if (version === 2) {
+          var byteIndex = Math.ceil(bitpos / 8);
+          var archiveCount = bytes[byteIndex++];
+          if (archiveCount === undefined) throw new Error("short");
+          for (var a = 0; a < archiveCount; a++) {
+            var meta = bytes[byteIndex];
+            if (meta === undefined || byteIndex + 2 >= bytes.length) throw new Error("short");
+            var entryCount = (bytes[byteIndex + 1] << 8) | bytes[byteIndex + 2];
+            byteIndex += 3;
+            bitpos = byteIndex * 8;
+            var entry = {
+              creatorColor: (meta & 1) ? "b" : "w",
+              result: (meta >> 1) & 3,
+              reason: (meta >> 3) & 7,
+              moves: readMoves(entryCount)
+            };
+            if (!(entry.reason in NUM_TO_REASON)) throw new Error("reason");
+            derive(entry); // wirft, wenn ein archivierter Zug ungültig ist
+            g.archive.push(entry);
+            byteIndex = Math.ceil(bitpos / 8);
+          }
         }
         derive(g); // wirft, wenn ein Zug ungültig ist
         return g;
+      }
+
+      /* Entscheidet bei einer Live-Nachricht: übernehmen, eigenen Stand
+         zurückschicken oder ignorieren. Das Archiv zählt als Fortschritt:
+         Eine Revanche hat 0 Züge, aber eine frühere Partie mehr — sie ist
+         trotzdem der neuere Stand. */
+      function liveDecision(decoded, current, type) {
+        var archDiff = (decoded.archive || []).length - (current.archive || []).length;
+        if (archDiff < 0) return "sync-back";
+        if (type === "force" || type === "rematch" || archDiff > 0 ||
+            decoded.moves.length > current.moves.length) return "adopt";
+        if (decoded.moves.length < current.moves.length) return "sync-back";
+        return "ignore";
       }
 
       function randomId() {
@@ -685,6 +855,8 @@
       function sameId(a, b) { return a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
       function whiteNameOf(g) { return g.creatorColor === "w" ? g.creatorName : g.joinerName; }
       function blackNameOf(g) { return g.creatorColor === "b" ? g.creatorName : g.joinerName; }
+      function entryWhiteName(g, entry) { return entry.creatorColor === "w" ? g.creatorName : g.joinerName; }
+      function entryBlackName(g, entry) { return entry.creatorColor === "b" ? g.creatorName : g.joinerName; }
 
       /* ================= Oberfläche ================= */
 
@@ -709,6 +881,7 @@
       var joinColor = "b";
       var joinDecoded = null;
       var codeOrigin = "local"; // 'local' = hier entstanden, 'remote' = vom Freund übernommen
+      var lobbyArchive = null; // { creatorName, joinerName, archive } nach dem Verlassen, für die Lobby-Ansicht
 
       function gameOver() {
         return sess && (sess.status.kind === "checkmate" || sess.status.kind === "draw");
@@ -874,25 +1047,43 @@
         var decoded;
         try { decoded = decodeGame(msg.code); } catch (e) { return; }
         if (!sameId(decoded.id, game.id)) return;
-        if (msg.type === "force" || decoded.moves.length > game.moves.length) {
+        var decision = liveDecision(decoded, game, msg.type);
+        if (decision === "adopt") {
           if (encodeGame(decoded, derive(decoded)) === currentCode()) return;
           adoptRemote(decoded);
-        } else if (decoded.moves.length < game.moves.length) {
+        } else if (decision === "sync-back") {
           sendLive("sync"); // Freund ist zurück — er bekommt unseren neueren Stand
         }
       }
 
       function adoptRemote(decoded) {
+        var archivedBefore = (game.archive || []).length;
+        var colorsSwapped = decoded.creatorColor !== game.creatorColor;
         game = decoded;
+        if (!game.archive) game.archive = [];
         codeOrigin = "remote";
         sess = derive(game);
+        if (colorsSwapped) {
+          // Revanche: Die Farben haben getauscht, also auch meine.
+          myColor = myColor === "w" ? "b" : "w";
+          flipped = myColor === "b";
+        }
         selected = -1;
         promotionPending = null;
         confirmReset = false;
-        setNotice(gameOver()
-          ? "Dein Freund hat den letzten Zug gemacht — die Partie ist vorbei."
-          : "Neuer Zug deines Freundes ist da — das Brett ist aktuell.");
+        if (game.archive.length > archivedBefore && colorsSwapped) {
+          setNotice("Revanche! Dein Freund hat die nächste Partie gestartet — du spielst jetzt " +
+            (myColor === "w" ? "Weiß" : "Schwarz") +
+            ". Die fertige Partie steht unten bei den früheren Partien.");
+        } else if (game.archive.length > archivedBefore) {
+          setNotice("Neue Partie gestartet — die fertige Partie steht unten bei den früheren Partien.");
+        } else {
+          setNotice(gameOver()
+            ? "Dein Freund hat den letzten Zug gemacht — die Partie ist vorbei."
+            : "Neuer Zug deines Freundes ist da — das Brett ist aktuell.");
+        }
         $("copyDone").hidden = true;
+        $("copyMoveListDone").hidden = true;
         $("recvOk").hidden = true;
         render();
         updateHash();
@@ -918,7 +1109,8 @@
           id: randomId(),
           creatorName: hostColor === "w" ? whiteName : blackName,
           joinerName: hostColor === "w" ? blackName : whiteName,
-          moves: []
+          moves: [],
+          archive: []
         };
         myColor = hostColor;
         codeOrigin = "local";
@@ -937,7 +1129,11 @@
           var d = derive(joinDecoded);
           info.textContent = "Partie gefunden: " + whiteNameOf(joinDecoded) + " (Weiß) gegen " +
             blackNameOf(joinDecoded) + " (Schwarz) · Zug " + d.moveNumber +
-            (d.halfMoves ? " · " + d.halfMoves + " Halbzüge gespielt" : " · noch kein Zug gespielt");
+            (d.halfMoves ? " · " + d.halfMoves + " Halbzüge gespielt" : " · noch kein Zug gespielt") +
+            ((joinDecoded.archive || []).length
+              ? " · " + joinDecoded.archive.length +
+                (joinDecoded.archive.length === 1 ? " frühere Partie" : " frühere Partien") + " gespeichert"
+              : "");
           info.hidden = false;
           joinColor = joinDecoded.creatorColor === "w" ? "b" : "w";
           setSeg($("joinColorW"), $("joinColorB"), joinColor);
@@ -971,6 +1167,8 @@
         $("recvError").hidden = true;
         $("recvOk").hidden = true;
         $("copyDone").hidden = true;
+        $("copyMoveListDone").hidden = true;
+        if (!game.archive) game.archive = [];
         sess = derive(game);
         showView("game");
         render();
@@ -1042,13 +1240,108 @@
         return "Das ist der aktuelle Stand als Code. Wenn du gezogen hast, entsteht hier ein neuer Code für " + friend + ".";
       }
 
+      function copyText(text, textarea, doneEl) {
+        function done() { if (doneEl) doneEl.hidden = false; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () {
+            if (textarea) textarea.select();
+            try { document.execCommand("copy"); } catch (e) { /* manuell kopieren */ }
+            done();
+          });
+        } else {
+          if (textarea) textarea.select();
+          try { document.execCommand("copy"); } catch (e) { /* manuell kopieren */ }
+          done();
+        }
+      }
+
+      function renderRematch() {
+        var panel = $("rematchPanel");
+        panel.hidden = !gameOver();
+        if (!gameOver()) return;
+        var wn = whiteNameOf(game), bn = blackNameOf(game);
+        $("rematchText").textContent = statusLine() + ". In der nächsten Partie spielt " +
+          bn + " Weiß und " + wn + " Schwarz — die Farben tauschen.";
+        $("rematchHint").textContent = liveState === "open"
+          ? "Startet sofort auf beiden Handys über die bestehende Verbindung — kein neuer Code nötig. Diese Partie bleibt unten mit ihrer Zugliste erhalten."
+          : "Sobald ihr live verbunden seid, startet sie auf beiden Handys ohne neuen Code. Sonst schick deinem Freund danach den neuen Code unten. Diese Partie bleibt unten mit ihrer Zugliste erhalten.";
+      }
+
+      function renderMoveList() {
+        var archiveCount = (game.archive || []).length;
+        $("moveListTitle").textContent = "Zugliste" +
+          (archiveCount ? " — Partie " + (archiveCount + 1) : "");
+        var r = resultNums(sess);
+        $("moveListSub").textContent = gameOver()
+          ? "Die fertige Partie — Zugliste kopieren und zum Beispiel per WhatsApp schicken."
+          : "Alle Züge dieser Partie bisher, in deutscher Notation (S = Springer, L = Läufer, T = Turm, D = Dame).";
+        $("moveListText").value = moveListText(
+          whiteNameOf(game), blackNameOf(game), sess.sans, r.result, r.reason, gameOver());
+        $("copyMoveListBtn").disabled = sess.sans.length === 0;
+      }
+
+      function buildHistoryEntry(names, entry, index) {
+        var wrap = document.createElement("article");
+        wrap.className = "history-entry";
+        var wn = entryWhiteName(names, entry), bn = entryBlackName(names, entry);
+        var sans = derive(entry).sans;
+        var h = document.createElement("h3");
+        h.className = "font-display";
+        var result = RESULT_LABEL[entry.result];
+        h.textContent = "Partie " + (index + 1) + " · " + wn + " (Weiß) gegen " + bn + " (Schwarz)" +
+          (result ? " · " + result : "");
+        wrap.appendChild(h);
+        var ta = document.createElement("textarea");
+        ta.className = "movelist";
+        ta.rows = 4;
+        ta.readOnly = true;
+        ta.setAttribute("aria-label", "Zugliste von Partie " + (index + 1));
+        ta.value = moveListText(wn, bn, sans, entry.result, entry.reason, entry.result !== 0);
+        wrap.appendChild(ta);
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-block";
+        btn.textContent = "Zugliste von Partie " + (index + 1) + " kopieren";
+        var done = document.createElement("p");
+        done.className = "ok";
+        done.hidden = true;
+        done.textContent = "✓ Zugliste kopiert.";
+        btn.addEventListener("click", function () { copyText(ta.value, ta, done); });
+        wrap.appendChild(btn);
+        wrap.appendChild(done);
+        return wrap;
+      }
+
+      function renderArchive() {
+        var archive = game.archive || [];
+        $("archivePanel").hidden = archive.length === 0;
+        var list = $("archiveList");
+        list.innerHTML = "";
+        archive.forEach(function (entry, i) {
+          list.appendChild(buildHistoryEntry(game, entry, i));
+        });
+      }
+
+      function renderLobbyHistory() {
+        var section = $("lobbyHistory");
+        var entries = lobbyArchive ? lobbyArchive.archive : [];
+        section.hidden = entries.length === 0;
+        var list = $("lobbyHistoryList");
+        list.innerHTML = "";
+        entries.forEach(function (entry, i) {
+          list.appendChild(buildHistoryEntry(lobbyArchive, entry, i));
+        });
+      }
+
       function render() {
         $("statusLine").textContent = statusLine();
         $("statusSub").textContent = statusSub();
         $("sendCaption").textContent = sendCaption();
         $("sendCode").value = currentCode();
         renderLive();
-        $("recvPanel").hidden = !!gameOver();
+        renderRematch();
+        renderMoveList();
+        renderArchive();
         $("undoBtn").disabled = sess.halfMoves === 0;
         $("resetBtn").hidden = confirmReset;
         $("resetYes").hidden = !confirmReset;
@@ -1278,22 +1571,41 @@
       /* ---------- Aktionen unter dem Brett ---------- */
 
       $("copyBtn").addEventListener("click", function () {
-        var ta = $("sendCode");
-        var code = ta.value;
-        function done() { $("copyDone").hidden = false; }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(code).then(done, function () {
-            ta.select();
-            try { document.execCommand("copy"); } catch (e) { /* manuell kopieren */ }
-            done();
-          });
-        } else {
-          ta.select();
-          try { document.execCommand("copy"); } catch (e) { /* manuell kopieren */ }
-          done();
-        }
+        copyText($("sendCode").value, $("sendCode"), $("copyDone"));
       });
       $("sendCode").addEventListener("click", function () { this.select(); });
+
+      $("copyMoveListBtn").addEventListener("click", function () {
+        copyText($("moveListText").value, $("moveListText"), $("copyMoveListDone"));
+      });
+      $("moveListText").addEventListener("click", function () { this.select(); });
+
+      /* Revanche: fertige Partie ins Archiv, Farben tauschen, gleiche
+         Partie-ID und bestehende Live-Verbindung — kein neuer Code nötig.
+         Der Code unten aktualisiert sich als Backup von selbst. */
+      $("rematchBtn").addEventListener("click", function () {
+        if (!game || !gameOver()) return;
+        if (!game.archive) game.archive = [];
+        game.archive.push(snapshotGame(game, sess));
+        game.creatorColor = game.creatorColor === "w" ? "b" : "w";
+        game.moves = [];
+        myColor = myColor === "w" ? "b" : "w";
+        flipped = myColor === "b";
+        codeOrigin = "local";
+        sess = derive(game);
+        selected = -1;
+        promotionPending = null;
+        confirmReset = false;
+        setNotice("Revanche läuft! Du spielst jetzt " + (myColor === "w" ? "Weiß" : "Schwarz") +
+          (myColor === "w" ? " und fängst an." : " — dein Freund fängt an.") +
+          " Die fertige Partie steht unten bei den früheren Partien.");
+        $("copyDone").hidden = true;
+        $("copyMoveListDone").hidden = true;
+        render();
+        updateHash();
+        sendLive("rematch");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
 
       $("recvBtn").addEventListener("click", function () {
         var err = $("recvError"), ok = $("recvOk");
@@ -1317,23 +1629,20 @@
           err.hidden = false;
           return;
         }
+        if ((decoded.archive || []).length < (game.archive || []).length) {
+          err.textContent = "Dieser Code ist älter als euer aktueller Stand (die Revanche fehlt darin) — nimm den neuesten Code deines Freundes.";
+          err.hidden = false;
+          return;
+        }
         if (encodeGame(decoded, derive(decoded)) === currentCode()) {
           ok.textContent = "Das ist schon der aktuelle Stand — es gibt noch keinen neuen Zug.";
           ok.hidden = false;
           return;
         }
-        game = decoded;
-        codeOrigin = "remote";
-        sess = derive(game);
-        selected = -1;
-        confirmReset = false;
-        setNotice("");
         $("recvCode").value = "";
-        $("copyDone").hidden = true;
+        adoptRemote(decoded);
         ok.textContent = "✓ Code übernommen — das Brett ist aktuell.";
         ok.hidden = false;
-        render();
-        updateHash();
         sendLive("force");
         window.scrollTo({ top: 0, behavior: "smooth" });
       });
@@ -1362,12 +1671,21 @@
       $("resetNo").addEventListener("click", function () { confirmReset = false; render(); });
       $("resetYes").addEventListener("click", function () {
         codeOrigin = "local";
+        var archived = false;
+        if (gameOver()) {
+          if (!game.archive) game.archive = [];
+          game.archive.push(snapshotGame(game, sess));
+          archived = true;
+        }
         game.moves = [];
         sess = derive(game);
         selected = -1;
         confirmReset = false;
-        setNotice("");
+        setNotice(archived
+          ? "Neue Partie gestartet — die fertige Partie steht unten bei den früheren Partien."
+          : "");
         $("copyDone").hidden = true;
+        $("copyMoveListDone").hidden = true;
         render();
         updateHash();
         sendLive("force");
@@ -1375,6 +1693,16 @@
 
       $("leaveBtn").addEventListener("click", function () {
         stopLive();
+        if (game) {
+          var entries = (game.archive || []).slice();
+          if (gameOver()) entries.push(snapshotGame(game, sess));
+          lobbyArchive = {
+            creatorName: game.creatorName,
+            joinerName: game.joinerName,
+            archive: entries
+          };
+          renderLobbyHistory();
+        }
         game = null;
         sess = null;
         myColor = null;
@@ -1387,7 +1715,7 @@
 
       /* ---------- Start: Code aus dem Link übernehmen ---------- */
       (function initFromHash() {
-        var m = String(location.hash || "").match(/c=(SC1-[A-Za-z0-9\-_]+)/);
+        var m = String(location.hash || "").match(/c=(SC[12]-[A-Za-z0-9\-_]+)/);
         if (m) {
           $("joinCode").value = m[1];
           refreshJoinInfo();
